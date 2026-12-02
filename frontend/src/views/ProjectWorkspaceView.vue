@@ -48,11 +48,13 @@ const subTabs: Array<{
 ];
 
 async function loadInlineEnv(): Promise<void> {
-  if (!project.value) return;
+  const targetName =
+    panelStore.activeProjectWorkspace.projectName || project.value?.name || '';
+  if (!targetName) return;
   loadingEnv.value = true;
   try {
     const res = await apiFetch<{ content: string }>(
-      `/api/projects/${encodeURIComponent(project.value.name)}/env`
+      `/api/projects/${encodeURIComponent(targetName)}/env`
     );
     envContent.value = res.content || '';
   } catch (err: any) {
@@ -121,9 +123,9 @@ function confirmDeleteProject(): void {
 }
 
 watch(
-  () => [activeSubTab.value, project.value?.name],
-  ([tab]) => {
-    if (tab === 'env-cron') {
+  [activeSubTab, () => panelStore.activeProjectWorkspace.projectName],
+  ([tab, projName]) => {
+    if (tab === 'env-cron' && projName) {
       loadInlineEnv();
     }
   },
