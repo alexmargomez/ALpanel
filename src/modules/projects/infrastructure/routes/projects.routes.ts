@@ -236,4 +236,16 @@ export async function registerProjectsRoutes(app: FastifyInstance) {
     { preHandler: [authenticate, requirePermission('git', 'view')] },
     (req, reply) => projectsController.inspectGitDiff(req, reply)
   );
+
+  app.get(
+    '/api/projects/:name/cpu-inspector',
+    { preHandler: [authenticate, requirePermission('projects', 'view')] },
+    (req, reply) => projectsController.inspectCpu(req, reply)
+  );
+
+  app.post(
+    '/api/projects/:name/containers/:containerName/cpu-limit',
+    { preHandler: [authenticate, requirePermission('projects', 'deploy')] },
+    (req, reply) => projectsController.limitContainerCpu(req, reply)
+  );
 }

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import {
   apiFetch,
   hasPerm,
+  openCpuInspector,
   openCronjobsModal,
   openErdModal,
   openTerminalModal,
@@ -173,6 +174,17 @@ watch(
               <i class="fa-solid fa-server text-[9px]"></i>
               <span>{{ project.serverName || 'Nodo Central (Local)' }}</span>
             </span>
+
+            <button
+              type="button"
+              @click="openCpuInspector(project.name)"
+              class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-950 hover:bg-indigo-500/15 text-indigo-300 border border-slate-800 hover:border-indigo-500/40 flex items-center gap-1.5 transition"
+              title="Clic para abrir el Inspector de CPU, Procesos e IPs de este proyecto"
+            >
+              <i class="fa-solid fa-microchip text-[9px] text-indigo-400"></i>
+              <span>CPU {{ (project.resources?.cpuPercent || 0).toFixed(1) }}%</span>
+              <i class="fa-solid fa-magnifying-glass-chart text-[9px]"></i>
+            </button>
           </div>
 
           <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono pl-10">

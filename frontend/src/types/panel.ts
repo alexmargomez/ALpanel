@@ -539,7 +539,8 @@ export type WorkspaceSubTab =
   | 'git'
   | 'domains'
   | 'database'
-  | 'env';
+  | 'env'
+  | 'env-cron';
 
 export type PanelTab =
   | 'overview'
@@ -551,6 +552,75 @@ export type PanelTab =
   | 'users'
   | 'permissions'
   | 'audit';
+
+export interface CpuInspectorContainerItem {
+  id: string;
+  name: string;
+  projectName: string;
+  role: string;
+  image: string;
+  state: string;
+  cpuPercent: number;
+  hostSharePercent: number;
+  memoryBytes: number;
+}
+
+export interface CpuInspectorProcessItem {
+  containerName: string;
+  projectName: string;
+  pid: string;
+  cpuPercent: number;
+  memPercent: number;
+  elapsed: string;
+  command: string;
+}
+
+export interface CpuInspectorIpActivityItem {
+  ip: string;
+  activeSockets: number;
+  recentHits: number;
+  sampleTargets: string[];
+  classification: 'normal' | 'elevated' | 'suspicious';
+  reason?: string;
+}
+
+export interface CpuInspectorReport {
+  scope: 'project' | 'host';
+  projectName: string;
+  sampledAt: string;
+  hostCores: number;
+  hostCpuPercent: number;
+  scopeCpuPercent: number;
+  normalizedHostSharePercent: number;
+  scopeMemoryBytes: number;
+  containers: CpuInspectorContainerItem[];
+  processes: CpuInspectorProcessItem[];
+  activeIps: CpuInspectorIpActivityItem[];
+}
+
+export interface GuardianThrottleState {
+  containerName: string;
+  projectName: string;
+  cpusLimit: number;
+  appliedAt: string;
+  expiresAtMs: number;
+  reason: string;
+}
+
+export interface GuardianInterventionEvent {
+  timestamp: string;
+  type: 'RAM_RESCUE' | 'CPU_THROTTLE' | 'CPU_RESTORE' | 'EXTERNAL_IP_BLOCK';
+  target: string;
+  detail: string;
+}
+
+export interface ServerGuardianStatus {
+  active: boolean;
+  highCpuStreak: number;
+  throttledContainers: GuardianThrottleState[];
+  recentEvents: GuardianInterventionEvent[];
+}
+
 
 
 

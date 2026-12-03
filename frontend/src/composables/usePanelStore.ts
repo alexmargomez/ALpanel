@@ -182,6 +182,7 @@ export const panelStore = reactive({
     microservices: { open: false, projectName: '' } as MicroservicesModalState,
     addServer: { open: false, server: null as ServerNodePublic | null },
     addContainer: { open: false, projectName: '' },
+    cpuInspector: { open: false, projectName: '__host__' },
   },
 });
 
@@ -929,6 +930,11 @@ export function openAddServerModal(server: ServerNodePublic | null = null): void
 export function openAddContainerModal(projectName: string): void {
   panelStore.modals.addContainer.projectName = projectName;
   panelStore.modals.addContainer.open = true;
+}
+
+export function openCpuInspector(projectName = '__host__'): void {
+  panelStore.modals.cpuInspector.projectName = projectName || '__host__';
+  panelStore.modals.cpuInspector.open = true;
 }
 
 

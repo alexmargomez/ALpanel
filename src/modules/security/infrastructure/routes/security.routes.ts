@@ -19,8 +19,14 @@ export async function registerSecurityRoutes(app: FastifyInstance) {
   );
 
   app.post(
+    '/api/security/shield/block',
+    { preHandler: [authenticate, requirePermission('projects', 'view')] },
+    (req, reply) => securityController.blockIp(req, reply)
+  );
+
+  app.post(
     '/api/security/shield/unblock',
-    { preHandler: [authenticate, requirePermission('security', 'view')] },
+    { preHandler: [authenticate, requirePermission('projects', 'view')] },
     (req, reply) => securityController.unblockIp(req, reply)
   );
 

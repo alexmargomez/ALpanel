@@ -11,6 +11,7 @@ import { initDatabase } from './shared/infrastructure/database/prisma.service';
 import { registerApiRoutes } from './shared/infrastructure/http/routes/api.routes';
 import { hostService } from './shared/infrastructure/services/host-metrics.service';
 import { taskTelemetryService } from './shared/infrastructure/services/task-telemetry.service';
+import { serverSurvivalGuardianService } from './shared/infrastructure/services/server-survival-guardian.service';
 import { projectsFacadeUseCase } from './modules/projects/application/use-cases/projects-facade.use-case';
 import { manageDomainsUseCase } from './modules/domains/application/use-cases/manage-domains.use-case';
 import { manageAuditLogsUseCase } from './modules/security/application/use-cases/manage-audit-logs.use-case';
@@ -32,8 +33,9 @@ async function bootstrap() {
   // 2. Sincronizar rutas de dominios desde MariaDB hacia el archivo Caddyfile
   await manageDomainsUseCase.reloadCaddy().catch(() => null);
 
-  // 2.2 Iniciar planificador en segundo plano de Cronjobs por proyecto
+  // 2.2 Iniciar planificador en segundo plano de Cronjobs por proyecto y Guardián 24/7 de Supervivencia RAM/CPU
   projectsFacadeUseCase.startCronScheduler();
+  serverSurvivalGuardianService.start();
 
   const app = Fastify({ logger: false, trustProxy: true });
 
@@ -155,7 +157,7 @@ async function bootstrap() {
         } finally {
           isBroadcasting = false;
         }
-      }, 1500);
+      }, 3500);
     }
 
     socket.on('disconnect', () => {

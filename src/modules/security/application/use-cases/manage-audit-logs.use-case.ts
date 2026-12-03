@@ -407,8 +407,46 @@ export class ManageAuditLogsUseCase {
     return this.getShieldStatus();
   }
 
+  blockIp(
+    ip: string,
+    durationSec = 1800,
+    reason = 'Bloqueo preventivo del Escudo'
+  ): RateLimitShieldStatus {
+    const clean = (ip || '').trim().replace(/^::ffff:/i, '');
+    if (!clean || clean === '127.0.0.1' || clean === '::1') {
+      return this.getShieldStatus();
+    }
+    const nowMs = Date.now();
+    const safeSec = Math.max(30, Math.min(86400, Math.round(durationSec)));
+    this.blockedIps.set(clean, {
+      ip: clean,
+      blockedAtMs: nowMs,
+      expiresAtMs: nowMs + safeSec * 1000,
+      reason,
+      blockedHits: (this.blockedIps.get(clean)?.blockedHits || 0) + 1,
+    });
+    return this.getShieldStatus();
+  }
+
+  getActiveBlockedIpList(): string[] {
+    const nowMs = Date.now();
+    this.pruneExpiredMemoryEntries(nowMs);
+    const ips: string[] = [];
+    for (const [ip, rec] of this.blockedIps.entries()) {
+      if (
+        nowMs < rec.expiresAtMs &&
+        /^[0-9a-fA-F:.]+$/.test(ip) &&
+        ip !== '127.0.0.1' &&
+        ip !== '::1'
+      ) {
+        ips.push(ip);
+      }
+    }
+    return ips.slice(0, 200);
+  }
+
   unblockIp(ip: string): RateLimitShieldStatus {
-    const clean = (ip || '').trim();
+    const clean = (ip || '').trim().replace(/^::ffff:/i, '');
     this.blockedIps.delete(clean);
     this.buckets.delete(clean);
     return this.getShieldStatus();

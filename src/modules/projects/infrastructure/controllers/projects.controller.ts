@@ -6,6 +6,8 @@ import { manageProjectAppUsersUseCase } from '../../application/use-cases/manage
 import { manageProjectFilesUseCase } from '../../application/use-cases/manage-project-files.use-case';
 import { manageProjectGitInspectorUseCase } from '../../application/use-cases/manage-project-git-inspector.use-case';
 import { manageProjectWorkspaceUseCase } from '../../application/use-cases/manage-project-workspace.use-case';
+import { inspectCpuUsageUseCase } from '../../application/use-cases/inspect-cpu-usage.use-case';
+import { serverSurvivalGuardianService } from '../../../../shared/infrastructure/services/server-survival-guardian.service';
 
 export class ProjectsController {
   async list(_request: FastifyRequest, _reply: FastifyReply) {
@@ -614,6 +616,54 @@ export class ProjectsController {
       return { path: filePath || '', diff };
     } catch (error: any) {
       return reply.code(400).send({ error: error?.message || 'Error obteniendo git diff' });
+    }
+  }
+
+  async inspectCpu(request: FastifyRequest, reply: FastifyReply) {
+    const { name } = request.params as { name: string };
+    try {
+      const report = await inspectCpuUsageUseCase.execute(name);
+      return {
+        report,
+        guardian: serverSurvivalGuardianService.getStatus(),
+        blockedIps: manageAuditLogsUseCase.getActiveBlockedIpList(),
+      };
+    } catch (error: any) {
+      return reply.code(400).send({
+        error: error?.message || 'Error inspeccionando consumo de CPU y tráfico',
+      });
+    }
+  }
+
+  async limitContainerCpu(request: FastifyRequest, reply: FastifyReply) {
+    const { name, containerName } = request.params as {
+      name: string;
+      containerName: string;
+    };
+    const body = (request.body || {}) as { cpus?: number; durationSec?: number };
+    try {
+      const cpus = Number(body.cpus) || 0;
+      const res = await serverSurvivalGuardianService.applyContainerCpuLimit(
+        containerName,
+        name,
+        cpus,
+        Number(body.durationSec) || 300,
+        cpus > 0 ? 'Límite aplicado manualmente desde Inspector CPU' : 'Restaurado manualmente'
+      );
+      await manageAuditLogsUseCase.recordAudit(
+        cpus > 0 ? 'CONTAINER_CPU_LIMIT' : 'CONTAINER_CPU_RESTORE',
+        `${containerName} (${cpus > 0 ? `${res.cpusLimit} vCPU` : 'Normal'})`,
+        request.ip,
+        'ok'
+      );
+      return {
+        ...res,
+        guardian: serverSurvivalGuardianService.getStatus(),
+      };
+    } catch (error: any) {
+      return reply.code(400).send({
+        error: error?.message || 'Error actualizando cuota de CPU del contenedor',
+      });
     }
   }
 }

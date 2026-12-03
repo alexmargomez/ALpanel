@@ -43,6 +43,7 @@ import DbErdModal from './components/modals/DbErdModal.vue';
 import MicroservicesModal from './components/modals/MicroservicesModal.vue';
 import AddServerModal from './components/modals/AddServerModal.vue';
 import AddContainerModal from './components/modals/AddContainerModal.vue';
+import CpuInspectorModal from './components/modals/CpuInspectorModal.vue';
 
 function logout(): void {
   panelStore.authToken = '';
@@ -161,6 +162,7 @@ onMounted(() => {
     <MicroservicesModal />
     <AddServerModal />
     <AddContainerModal />
+    <CpuInspectorModal />
   </div>
 
   <ToastNotification />

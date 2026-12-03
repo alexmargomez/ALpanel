@@ -3,6 +3,7 @@ import { manageAuditLogsUseCase } from '../../application/use-cases/manage-audit
 import { hostService } from '../../../../shared/infrastructure/services/host-metrics.service';
 import { RateLimitShieldConfig } from '../../domain/entities/audit-log.entity';
 import { RawIngestEvent } from '../../application/ports/repositories/audit-log-repository.port';
+import { domainsService } from '../../../domains/application/use-cases/manage-domains.use-case';
 
 export class SecurityController {
   async listAuditLogs(_request: FastifyRequest, _reply: FastifyReply) {
@@ -38,11 +39,46 @@ export class SecurityController {
     };
   }
 
+  async blockIp(request: FastifyRequest, reply: FastifyReply) {
+    const body = (request.body || {}) as {
+      ip?: string;
+      durationSec?: number;
+      reason?: string;
+    };
+    const targetIp = String(body.ip || '').trim().replace(/^::ffff:/i, '');
+    const callerIp = String(request.ip || '').trim().replace(/^::ffff:/i, '');
+    if (!targetIp || !/^[0-9a-fA-F:.]+$/.test(targetIp)) {
+      return reply.code(400).send({ error: 'Dirección IP inválida.' });
+    }
+    if (targetIp === callerIp) {
+      return reply.code(400).send({
+        error: 'Protección anti-bloqueo: no puedes bloquear tu propia IP actual.',
+      });
+    }
+    const shield = manageAuditLogsUseCase.blockIp(
+      targetIp,
+      Number(body.durationSec) || 3600,
+      body.reason || 'Bloqueada desde Inspector de CPU / Escudo'
+    );
+    await domainsService.reloadCaddy().catch(() => null);
+    await manageAuditLogsUseCase.recordAudit(
+      'SHIELD_IP_BLOCK',
+      `${targetIp} (${Number(body.durationSec) || 3600}s)`,
+      request.ip,
+      'ok'
+    );
+    return {
+      shield,
+      ingest: manageAuditLogsUseCase.getIngestEngineStatus(),
+    };
+  }
+
   async unblockIp(request: FastifyRequest, _reply: FastifyReply) {
     const body = (request.body || {}) as { ip?: string; clearAll?: boolean };
     const shield = body.clearAll
       ? manageAuditLogsUseCase.clearAllBlockedIps()
       : manageAuditLogsUseCase.unblockIp(body.ip || '');
+    await domainsService.reloadCaddy().catch(() => null);
     await manageAuditLogsUseCase.recordAudit(
       'SHIELD_IP_UNBLOCK',
       body.clearAll ? 'ALL_IPS' : body.ip || '-',

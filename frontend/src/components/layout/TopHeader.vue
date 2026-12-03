@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   copyText,
   hasPerm,
+  openCpuInspector,
   panelStore,
   switchTab,
 } from '../../composables/usePanelStore';
@@ -214,8 +215,11 @@ onUnmounted(() => {
       v-if="panelStore.activeTab !== 'overview'"
       class="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
     >
-      <div
-        class="bg-slate-900 border border-slate-800 rounded-2xl px-3.5 py-2.5 flex items-center gap-3"
+      <button
+        type="button"
+        @click="openCpuInspector('__host__')"
+        class="bg-slate-900 border border-slate-800 hover:border-indigo-500/50 rounded-2xl px-3.5 py-2.5 flex items-center gap-3 text-left transition group cursor-pointer"
+        title="Clic para inspeccionar qué proyecto, proceso o IP consume CPU en el servidor"
       >
         <div
           class="w-8 h-8 rounded-xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center shrink-0"
@@ -224,8 +228,9 @@ onUnmounted(() => {
         </div>
         <div class="flex-1 min-w-0">
           <div class="flex justify-between text-[11px] mb-1">
-            <span class="text-slate-400">
-              CPU ({{ panelStore.host.cpu.cores }} vCPU)
+            <span class="text-slate-400 group-hover:text-indigo-400 transition flex items-center gap-1">
+              <span>CPU ({{ panelStore.host.cpu.cores }} vCPU)</span>
+              <i class="fa-solid fa-magnifying-glass-chart text-[9px] text-indigo-400"></i>
             </span>
             <span class="font-bold text-white">
               {{ panelStore.host.cpu.usagePercent }}%
@@ -240,7 +245,7 @@ onUnmounted(() => {
             ></div>
           </div>
         </div>
-      </div>
+      </button>
 
       <div
         class="bg-slate-900 border border-slate-800 rounded-2xl px-3.5 py-2.5 flex items-center gap-3"

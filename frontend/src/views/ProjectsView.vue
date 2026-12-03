@@ -4,6 +4,7 @@ import {
   apiFetch,
   hasPerm,
   loadServers,
+  openCpuInspector,
   openProjectWorkspace,
   panelStore,
   refreshAll,
@@ -303,14 +304,20 @@ onMounted(() => {
             <div
               class="hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800/90"
             >
-              <div class="text-right">
-                <div class="text-[9px] uppercase tracking-wider text-slate-500 font-bold">
-                  CPU Proyecto
+              <button
+                type="button"
+                @click.stop="openCpuInspector(p.name)"
+                class="text-right group/cpu hover:bg-indigo-500/10 px-1.5 py-0.5 -mx-1 -my-0.5 rounded-lg transition"
+                title="Clic para inspeccionar procesos e IPs que consumen CPU en este proyecto"
+              >
+                <div class="text-[9px] uppercase tracking-wider text-slate-500 group-hover/cpu:text-indigo-400 font-bold flex items-center justify-end gap-1">
+                  <span>CPU Proyecto</span>
+                  <i class="fa-solid fa-magnifying-glass-chart text-[8px] text-indigo-400"></i>
                 </div>
-                <div class="text-xs font-mono font-bold text-indigo-300">
+                <div class="text-xs font-mono font-bold text-indigo-300 group-hover/cpu:underline">
                   {{ getCpuPercent(p) }}
                 </div>
-              </div>
+              </button>
               <div class="w-px h-6 bg-slate-800"></div>
               <div class="text-right">
                 <div class="text-[9px] uppercase tracking-wider text-slate-500 font-bold">
