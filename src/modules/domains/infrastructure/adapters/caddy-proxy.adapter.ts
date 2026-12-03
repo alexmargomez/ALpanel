@@ -8,6 +8,7 @@ import { prismaDomainRouteRepository } from '../repositories/prisma-domain-route
 import { normalizeDomainRouteTargets } from '../../../projects/application/use-cases/manage-container-power.use-case';
 import { manageServersUseCase } from '../../../servers/application/use-cases/manage-servers.use-case';
 import { remoteExecutorService } from '../../../servers/infrastructure/services/remote-executor.service';
+import { manageAuditLogsUseCase } from '../../../security/application/use-cases/manage-audit-logs.use-case';
 
 const execAsync = promisify(exec);
 
@@ -34,6 +35,8 @@ export class CaddyProxyAdapter implements ReverseProxyPort {
     const sanitizeToken = (val?: string) =>
       (val || '').replace(/[\r\n{}#;"'`$\\]/g, '').trim();
 
+    const blockedIps = manageAuditLogsUseCase.getActiveBlockedIpList();
+
     for (const r of list) {
       const safeDomain = sanitizeToken(r.domain);
       const safePrefix = sanitizeToken(r.apiPathPrefix || '');
@@ -55,6 +58,10 @@ export class CaddyProxyAdapter implements ReverseProxyPort {
       const hasExtraRoutes = extraList.length > 0;
 
       blocks.push(`${safeDomain} {`);
+      if (blockedIps.length > 0) {
+        blocks.push(`    @alpanel_blocked remote_ip ${blockedIps.join(' ')}`);
+        blocks.push(`    abort @alpanel_blocked`);
+      }
       if (hasMainBack || hasExtraRoutes) {
         for (const er of extraList) {
           const directive = er.stripPrefix ? 'handle_path' : 'handle';

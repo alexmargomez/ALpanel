@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import {
   focusProjectCard,
   hasPerm,
+  openCpuInspector,
   openErdModal,
   openLogsModal,
   openProjectWorkspace,
@@ -355,10 +356,17 @@ function openClone(): void {
       <!-- 4 TARJETAS BENTO KPI (Indigo / Emerald / Amber / Slate — Alto Contraste Día/Noche) -->
       <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         <!-- KPI 1: Indigo (CPU) -->
-        <div class="bento-kpi-indigo rounded-2xl p-5 flex flex-col justify-between min-h-[146px]">
+        <div
+          @click="openCpuInspector('__host__')"
+          class="bento-kpi-indigo rounded-2xl p-5 flex flex-col justify-between min-h-[146px] cursor-pointer hover:brightness-105 transition"
+          title="Clic para abrir el Inspector en Vivo de CPU, Procesos e IPs"
+        >
           <div>
             <div class="flex items-center justify-between text-xs font-semibold text-slate-300">
-              <span>Carga CPU del Host</span>
+              <span class="flex items-center gap-1.5">
+                <span>Carga CPU del Host</span>
+                <i class="fa-solid fa-magnifying-glass-chart text-[10px] text-indigo-400"></i>
+              </span>
               <i class="fa-solid fa-microchip text-indigo-400"></i>
             </div>
             <div class="text-3xl font-extrabold text-white tracking-tight mt-1">

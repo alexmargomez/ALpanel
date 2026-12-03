@@ -13,6 +13,11 @@ const execAsync = promisify(exec);
 export class DockerodeRuntimeAdapter implements ContainerRuntimePort {
   private docker: Docker;
   private liveStatsCache = new Map<string, LiveContainerMetrics>();
+  private prevCpuSamples = new Map<
+    string,
+    { totalUsage: number; systemUsage: number; sampledAt: number }
+  >();
+  private lastStatsRequestedAt = Date.now();
   private isRefreshingStats = false;
   private dbInspectCache = new Map<
     string,
@@ -26,10 +31,14 @@ export class DockerodeRuntimeAdapter implements ContainerRuntimePort {
 
     setTimeout(() => {
       this.triggerBackgroundStatsRefresh();
-    }, 200).unref();
+    }, 300).unref();
     setInterval(() => {
+      // Pausar muestreo de Docker automáticamente si no hay clientes activos consultando métricas
+      if (Date.now() - this.lastStatsRequestedAt > 15_000) {
+        return;
+      }
       this.triggerBackgroundStatsRefresh();
-    }, 2000).unref();
+    }, 4000).unref();
   }
 
   invalidateCache(): void {
@@ -73,18 +82,40 @@ export class DockerodeRuntimeAdapter implements ContainerRuntimePort {
   ): Promise<LiveContainerMetrics> {
     try {
       const container = this.docker.getContainer(containerId);
-      const stats: any = await container.stats({ stream: false });
+      // one-shot=true evita que dockerd mantenga 1s de bloqueo de cgroups por contenedor
+      const stats: any = await (container as any).stats({
+        stream: false,
+        'one-shot': true,
+      });
 
-      const cpuDelta =
-        (stats?.cpu_stats?.cpu_usage?.total_usage || 0) -
-        (stats?.precpu_stats?.cpu_usage?.total_usage || 0);
-      const systemDelta =
-        (stats?.cpu_stats?.system_cpu_usage || 0) -
-        (stats?.precpu_stats?.system_cpu_usage || 0);
+      const currentTotal = Number(stats?.cpu_stats?.cpu_usage?.total_usage || 0);
+      const currentSystem = Number(stats?.cpu_stats?.system_cpu_usage || 0);
       const onlineCpus =
         stats?.cpu_stats?.online_cpus ||
         stats?.cpu_stats?.cpu_usage?.percpu_usage?.length ||
         1;
+
+      const prev = this.prevCpuSamples.get(containerId);
+      let cpuDelta = 0;
+      let systemDelta = 0;
+
+      if (prev && currentSystem > prev.systemUsage && currentTotal >= prev.totalUsage) {
+        cpuDelta = currentTotal - prev.totalUsage;
+        systemDelta = currentSystem - prev.systemUsage;
+      } else {
+        cpuDelta =
+          currentTotal - Number(stats?.precpu_stats?.cpu_usage?.total_usage || 0);
+        systemDelta =
+          currentSystem - Number(stats?.precpu_stats?.system_cpu_usage || 0);
+      }
+
+      if (currentSystem > 0) {
+        this.prevCpuSamples.set(containerId, {
+          totalUsage: currentTotal,
+          systemUsage: currentSystem,
+          sampledAt: Date.now(),
+        });
+      }
 
       let cpuPercent = 0;
       if (systemDelta > 0 && cpuDelta > 0) {
@@ -125,16 +156,21 @@ export class DockerodeRuntimeAdapter implements ContainerRuntimePort {
       .listContainers({ all: false })
       .then(async (runningContainers) => {
         const runningIds = new Set<string>();
-        await Promise.all(
-          runningContainers.map(async (c) => {
-            runningIds.add(c.Id);
-            const stats = await this.fetchContainerLiveStatsFromDocker(c.Id);
-            this.liveStatsCache.set(c.Id, stats);
-          })
-        );
+        const batchSize = 5;
+        for (let i = 0; i < runningContainers.length; i += batchSize) {
+          const slice = runningContainers.slice(i, i + batchSize);
+          await Promise.all(
+            slice.map(async (c) => {
+              runningIds.add(c.Id);
+              const stats = await this.fetchContainerLiveStatsFromDocker(c.Id);
+              this.liveStatsCache.set(c.Id, stats);
+            })
+          );
+        }
         for (const id of this.liveStatsCache.keys()) {
           if (!runningIds.has(id)) {
             this.liveStatsCache.delete(id);
+            this.prevCpuSamples.delete(id);
           }
         }
       })
@@ -148,6 +184,7 @@ export class DockerodeRuntimeAdapter implements ContainerRuntimePort {
     containerId: string,
     isRunning: boolean
   ): LiveContainerMetrics {
+    this.lastStatsRequestedAt = Date.now();
     if (!isRunning) {
       return {
         cpuPercent: 0,
