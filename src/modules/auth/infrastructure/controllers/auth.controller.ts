@@ -4,7 +4,10 @@ import {
   loginUserUseCase,
 } from '../../application/use-cases/login-user.use-case';
 import { manageAuditLogsUseCase } from '../../../security/application/use-cases/manage-audit-logs.use-case';
-import { JwtUserPayload } from '../../../../shared/infrastructure/http/middlewares/auth.middleware';
+import {
+  JwtUserPayload,
+  extractRequestClientIp,
+} from '../../../../shared/infrastructure/http/middlewares/auth.middleware';
 
 const loginAttempts = new Map<string, { count: number; lockUntil: number }>();
 
@@ -33,6 +36,7 @@ export class AuthController {
 
     if (authRes.valid && authRes.profile) {
       loginAttempts.delete(ip);
+      manageAuditLogsUseCase.registerTrustedIp(extractRequestClientIp(request));
       await manageAuditLogsUseCase.recordAudit(
         'AUTH_LOGIN_DB',
         authRes.profile.username,

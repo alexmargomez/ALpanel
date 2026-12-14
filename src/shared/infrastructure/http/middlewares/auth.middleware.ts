@@ -1,5 +1,6 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { managePermissionsUseCase } from '../../../../modules/permissions/application/use-cases/manage-permissions.use-case';
+import { manageAuditLogsUseCase } from '../../../../modules/security/application/use-cases/manage-audit-logs.use-case';
 
 export interface JwtUserPayload {
   id: number;
@@ -8,12 +9,25 @@ export interface JwtUserPayload {
   roleId?: number | null;
 }
 
+export function extractRequestClientIp(request: FastifyRequest): string {
+  const xff = request.headers?.['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  const xri = request.headers?.['x-real-ip'];
+  if (typeof xri === 'string' && xri.trim()) {
+    return xri.trim();
+  }
+  return request.ip || '';
+}
+
 export async function authenticate(
   request: FastifyRequest,
   reply: FastifyReply
 ) {
   try {
     await request.jwtVerify();
+    manageAuditLogsUseCase.registerTrustedIp(extractRequestClientIp(request));
   } catch {
     return reply
       .code(401)

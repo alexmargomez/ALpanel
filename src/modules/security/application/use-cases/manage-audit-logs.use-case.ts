@@ -40,6 +40,7 @@ export class ManageAuditLogsUseCase {
 
   private buckets = new Map<string, TokenBucketEntry>();
   private blockedIps = new Map<string, BlockedIpRecord>();
+  private trustedIps = new Map<string, number>();
 
   private currentCpuPercent = 8;
   private currentMemoryPercent = 35;
@@ -120,7 +121,58 @@ export class ManageAuditLogsUseCase {
   private static readonly MAX_TRACKED_BUCKETS = 5000;
   private static readonly MAX_BLOCKED_IPS = 5000;
 
+  private normalizeIp(rawIp?: string): string {
+    const first = String(rawIp || '')
+      .split(',')[0]
+      .trim()
+      .replace(/^::ffff:/i, '');
+    return first;
+  }
+
+  private isLoopbackOrPrivateIp(ip: string): boolean {
+    if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') {
+      return true;
+    }
+    return (
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      ip.startsWith('127.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)
+    );
+  }
+
+  registerTrustedIp(rawIp: string, ttlSec = 86400): void {
+    const clean = this.normalizeIp(rawIp);
+    if (!clean || this.isLoopbackOrPrivateIp(clean)) return;
+    const safeSec = Math.max(60, Math.min(604800, Math.round(ttlSec)));
+    this.trustedIps.set(clean, Date.now() + safeSec * 1000);
+    this.blockedIps.delete(clean);
+    this.buckets.delete(clean);
+  }
+
+  isTrustedIp(rawIp: string): boolean {
+    const clean = this.normalizeIp(rawIp);
+    if (!clean) return false;
+    if (this.isLoopbackOrPrivateIp(clean)) return true;
+    const exp = this.trustedIps.get(clean);
+    if (!exp) return false;
+    if (Date.now() >= exp) {
+      this.trustedIps.delete(clean);
+      return false;
+    }
+    return true;
+  }
+
+  clearTrustedIps(): void {
+    this.trustedIps.clear();
+  }
+
   private pruneExpiredMemoryEntries(nowMs: number): void {
+    for (const [ip, expMs] of this.trustedIps.entries()) {
+      if (nowMs >= expMs) {
+        this.trustedIps.delete(ip);
+      }
+    }
     for (const [ip, rec] of this.blockedIps.entries()) {
       if (nowMs >= rec.expiresAtMs) {
         this.blockedIps.delete(ip);
@@ -146,7 +198,7 @@ export class ManageAuditLogsUseCase {
   ): RateLimitDecision {
     const startNs = process.hrtime.bigint();
     const nowMs = Date.now();
-    const ip = (rawIp || '127.0.0.1').trim();
+    const ip = this.normalizeIp(rawIp) || '127.0.0.1';
     const cpu =
       cpuOverride !== undefined ? cpuOverride : this.currentCpuPercent;
 
@@ -157,7 +209,7 @@ export class ManageAuditLogsUseCase {
       protectionMode,
     } = this.computeDynamicScale(cpu);
 
-    if (!this.shieldConfig.enabled) {
+    if (!this.shieldConfig.enabled || this.isTrustedIp(ip)) {
       const elapsedNs = process.hrtime.bigint() - startNs;
       const latencyMs = Number(elapsedNs) / 1_000_000;
       return {
@@ -412,8 +464,8 @@ export class ManageAuditLogsUseCase {
     durationSec = 1800,
     reason = 'Bloqueo preventivo del Escudo'
   ): RateLimitShieldStatus {
-    const clean = (ip || '').trim().replace(/^::ffff:/i, '');
-    if (!clean || clean === '127.0.0.1' || clean === '::1') {
+    const clean = this.normalizeIp(ip);
+    if (!clean || this.isTrustedIp(clean)) {
       return this.getShieldStatus();
     }
     const nowMs = Date.now();
@@ -436,8 +488,7 @@ export class ManageAuditLogsUseCase {
       if (
         nowMs < rec.expiresAtMs &&
         /^[0-9a-fA-F:.]+$/.test(ip) &&
-        ip !== '127.0.0.1' &&
-        ip !== '::1'
+        !this.isTrustedIp(ip)
       ) {
         ips.push(ip);
       }

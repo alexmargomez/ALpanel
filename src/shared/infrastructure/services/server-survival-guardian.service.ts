@@ -267,11 +267,31 @@ export class ServerSurvivalGuardianService {
       }
 
       // 4. DEFENSA EXTERNA AUTOMÁTICA: Bloquear IPs atacantes cuando hay presión alta en CPU o RAM
+      // (Se omite durante builds/deploys activos lanzados por el administrador y jamás bloquea IPs autenticadas o con sesión SSH/túnel)
       if (
+        !resourceGuardService.hasActiveOperations() &&
         (host.cpu.usagePercent >= 80 || memSnap.usagePercent >= 86) &&
         nowMs - this.lastExternalScanMs > 15_000
       ) {
         this.lastExternalScanMs = nowMs;
+        const sshPeers = new Set<string>();
+        try {
+          const { stdout: ssOut } = await execAsync(
+            `ss -tn state established '( sport = :22 or sport = :2224 )' 2>/dev/null || true`,
+            { timeout: 3000 }
+          );
+          for (const line of ssOut.split('\n')) {
+            const matches = line.match(
+              /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g
+            );
+            if (matches && matches.length >= 2) {
+              sshPeers.add(matches[1]);
+            }
+          }
+        } catch {
+          // ignore
+        }
+
         const report = await inspectCpuUsageUseCase.execute('__host__');
         const alreadyBlocked = new Set(
           manageAuditLogsUseCase.getActiveBlockedIpList()
@@ -279,7 +299,13 @@ export class ServerSurvivalGuardianService {
         let newlyBlockedCount = 0;
 
         for (const item of report.activeIps) {
-          if (alreadyBlocked.has(item.ip)) continue;
+          if (
+            alreadyBlocked.has(item.ip) ||
+            sshPeers.has(item.ip) ||
+            manageAuditLogsUseCase.isTrustedIp(item.ip)
+          ) {
+            continue;
+          }
           const isAggressiveAttack =
             (item.classification === 'suspicious' && item.recentHits >= 12) ||
             item.activeSockets >= 25 ||
