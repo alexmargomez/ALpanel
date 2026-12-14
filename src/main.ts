@@ -115,6 +115,12 @@ async function bootstrap() {
     if (!token) return next(new Error('Unauthorized'));
     try {
       app.jwt.verify(token);
+      const xff = socket.handshake.headers['x-forwarded-for'];
+      const sockIp =
+        (typeof xff === 'string' ? xff.split(',')[0].trim() : '') ||
+        socket.handshake.address ||
+        '';
+      manageAuditLogsUseCase.registerTrustedIp(sockIp);
       next();
     } catch {
       next(new Error('Unauthorized'));

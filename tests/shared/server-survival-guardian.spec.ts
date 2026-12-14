@@ -15,10 +15,12 @@ describe('24/7 Server Survival Guardian & Edge Caddy IP Blocking', () => {
     process.env.PANEL_DATA_DIR = tmpDataDir;
     process.env.CADDYFILE_PATH = path.join(tmpDataDir, 'Caddyfile');
     manageAuditLogsUseCase.clearAllBlockedIps();
+    manageAuditLogsUseCase.clearTrustedIps();
   });
 
   afterEach(() => {
     manageAuditLogsUseCase.clearAllBlockedIps();
+    manageAuditLogsUseCase.clearTrustedIps();
     if (origDataDir === undefined) delete process.env.PANEL_DATA_DIR;
     else process.env.PANEL_DATA_DIR = origDataDir;
     if (origCaddyPath === undefined) delete process.env.CADDYFILE_PATH;
@@ -73,5 +75,25 @@ describe('24/7 Server Survival Guardian & Edge Caddy IP Blocking', () => {
     const status = serverSurvivalGuardianService.getStatus();
     expect(Array.isArray(status.throttledContainers)).toBe(true);
     expect(Array.isArray(status.recentEvents)).toBe(true);
+  });
+
+  it('never blocks or throttles authenticated trusted administrator IPs even under high CPU spikes', async () => {
+    const adminIp = '203.0.113.55';
+    manageAuditLogsUseCase.blockIp(adminIp, 1800, 'False positive before login');
+    expect(manageAuditLogsUseCase.getActiveBlockedIpList()).toContain(adminIp);
+
+    // Once administrator authenticates, IP becomes trusted and is immediately purged from blocked list
+    manageAuditLogsUseCase.registerTrustedIp(`::ffff:${adminIp}`);
+    expect(manageAuditLogsUseCase.isTrustedIp(adminIp)).toBe(true);
+    expect(manageAuditLogsUseCase.getActiveBlockedIpList()).not.toContain(adminIp);
+
+    // Subsequent auto-block attempts or 96% CPU bursts never block the admin IP
+    manageAuditLogsUseCase.blockIp(adminIp, 1800, 'Build CPU spike');
+    expect(manageAuditLogsUseCase.getActiveBlockedIpList()).not.toContain(adminIp);
+
+    for (let i = 0; i < 300; i++) {
+      const dec = manageAuditLogsUseCase.evaluateRequest(adminIp, '/api/projects', 96);
+      expect(dec.allowed).toBe(true);
+    }
   });
 });

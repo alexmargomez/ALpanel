@@ -56,9 +56,15 @@ export class ResourceGuardService {
   /** Porcentaje máximo de uso de RAM permitido para iniciar nuevas cargas */
   public static readonly PREFLIGHT_MAX_PERCENT = 91;
 
+  private activeOperationsCount = 0;
+
   constructor(
     private readonly snapshotProvider?: () => LiveMemorySnapshot
   ) {}
+
+  hasActiveOperations(): boolean {
+    return this.activeOperationsCount > 0;
+  }
 
   private isBypassedInUnitTests(): boolean {
     return Boolean(process.env.JEST_WORKER_ID && !this.snapshotProvider);
@@ -200,6 +206,7 @@ export class ResourceGuardService {
     });
 
     return new Promise((resolve, reject) => {
+      this.activeOperationsCount += 1;
       const child = spawn('sh', ['-c', command], {
         cwd: opts.cwd,
         env: opts.env || process.env,
@@ -239,8 +246,13 @@ export class ResourceGuardService {
 
       let watchdogTimer: NodeJS.Timeout | null = null;
       let telemetryTimer: NodeJS.Timeout | null = null;
+      let decremented = false;
 
       const stopTimers = () => {
+        if (!decremented) {
+          decremented = true;
+          this.activeOperationsCount = Math.max(0, this.activeOperationsCount - 1);
+        }
         if (watchdogTimer) {
           clearInterval(watchdogTimer);
           watchdogTimer = null;
