@@ -13,6 +13,7 @@ import { ManageProjectDbUseCase } from '../../../src/modules/projects/applicatio
 import {
   ManageContainerPowerUseCase,
   extractComposeContainerNames,
+  extractComposePortTopology,
   getCleanComposeEnv,
   syncDomainRoutePortsToProjectEnv,
   upsertEnvFileVariables,
@@ -827,6 +828,69 @@ describe('Projects Module — Application Use Cases & Adapters', () => {
 
       const envText = fs.readFileSync(path.join(projDir, '.env'), 'utf-8');
       expect(envText).toContain('ENABLED_MICROSERVICES=ms-crm,ms-invoicing');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('extractComposePortTopology y syncDomainRoutePortsToProjectEnv preservan intactos los contenedores con puerto interno fijo (${WEB_PORT:-8094}:8000)', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alpanel-fixed-port-'));
+    const projDir = path.join(tmpRoot, 'VoicePlatform');
+    fs.mkdirSync(projDir, { recursive: true });
+
+    const composeYaml = [
+      'services:',
+      '  postgres:',
+      '    image: postgres:16-alpine',
+      '    container_name: voice-postgres',
+      '  tunnel:',
+      '    build: ./server',
+      '    container_name: voice-tunnel',
+      '    ports:',
+      '      - "${TUNNEL_SSH_PORT:-2224}:2224"',
+      '  web:',
+      '    build: ./server',
+      '    container_name: voice-web',
+      '    ports:',
+      '      - "${WEB_PORT:-8094}:8000"',
+    ].join('\n');
+
+    try {
+      fs.writeFileSync(path.join(projDir, 'docker-compose.yml'), composeYaml, 'utf-8');
+      fs.writeFileSync(
+        path.join(projDir, '.env'),
+        ['WEB_PORT=8094', 'ALLOWED_ORIGINS='].join('\n') + '\n',
+        'utf-8'
+      );
+
+      const topology = extractComposePortTopology(composeYaml);
+      expect(topology.fixedInternalPortsByContainer.get('voice-web')).toEqual(['8000']);
+      expect(topology.dynamicInternalPortVars.size).toBe(0);
+      expect(topology.externalPortVars).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            varName: 'WEB_PORT',
+            defaultHostPort: 8094,
+            fixedInternalPort: '8000',
+            containerName: 'voice-web',
+          }),
+        ])
+      );
+
+      syncDomainRoutePortsToProjectEnv(
+        {
+          domain: 'voice.example.org',
+          projectName: 'VoicePlatform',
+          frontendTarget: 'voice-web:8000',
+        },
+        tmpRoot,
+        '/opt/alpanel'
+      );
+
+      const envAfter = fs.readFileSync(path.join(projDir, '.env'), 'utf-8');
+      expect(envAfter).toContain('WEB_PORT=8094');
+      expect(envAfter).toContain('https://voice.example.org');
+      expect(envAfter).not.toMatch(/^PORT=/m);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

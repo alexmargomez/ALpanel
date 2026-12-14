@@ -310,6 +310,146 @@ export function normalizeDomainRouteTargets<
   return copy;
 }
 
+export interface ComposeExternalPortMapping {
+  varName: string;
+  defaultHostPort: number;
+  fixedInternalPort: string;
+  containerName: string;
+}
+
+export interface ComposePortTopology {
+  hasComposeContent: boolean;
+  externalPortVars: ComposeExternalPortMapping[];
+  fixedInternalPortsByContainer: Map<string, string[]>;
+  dynamicInternalPortVars: Set<string>;
+}
+
+export function extractComposePortTopology(
+  composeContent: string
+): ComposePortTopology {
+  const externalPortVars: ComposeExternalPortMapping[] = [];
+  const fixedInternalPortsByContainer = new Map<string, string[]>();
+  const dynamicInternalPortVars = new Set<string>();
+
+  if (!composeContent || !composeContent.trim()) {
+    return {
+      hasComposeContent: false,
+      externalPortVars,
+      fixedInternalPortsByContainer,
+      dynamicInternalPortVars,
+    };
+  }
+
+  const registerFixedPort = (key: string, internalPort: string) => {
+    const cleanKey = key.trim();
+    if (!cleanKey) return;
+    const list = fixedInternalPortsByContainer.get(cleanKey) || [];
+    if (!list.includes(internalPort)) {
+      list.push(internalPort);
+      fixedInternalPortsByContainer.set(cleanKey, list);
+    }
+  };
+
+  let inServices = false;
+  let currentService = '';
+  let currentContainer = '';
+  const pendingFixedPorts: Array<{
+    varName?: string;
+    defaultHostPort?: number;
+    fixedInternalPort: string;
+  }> = [];
+
+  const flushService = () => {
+    if (!currentService) return;
+    const effectiveContainer = currentContainer || currentService;
+    for (const item of pendingFixedPorts) {
+      registerFixedPort(effectiveContainer, item.fixedInternalPort);
+      registerFixedPort(currentService, item.fixedInternalPort);
+      if (item.varName && item.defaultHostPort) {
+        externalPortVars.push({
+          varName: item.varName,
+          defaultHostPort: item.defaultHostPort,
+          fixedInternalPort: item.fixedInternalPort,
+          containerName: effectiveContainer,
+        });
+      }
+    }
+    pendingFixedPorts.length = 0;
+    currentService = '';
+    currentContainer = '';
+  };
+
+  for (const rawLine of composeContent.split('\n')) {
+    const line = rawLine.replace(/\s+#.*$/, '');
+    if (!line.trim()) continue;
+
+    if (/^services\s*:\s*$/.test(line)) {
+      inServices = true;
+      continue;
+    }
+    if (inServices && /^[a-zA-Z0-9_-]+\s*:/.test(line)) {
+      flushService();
+      inServices = false;
+      continue;
+    }
+    if (!inServices) continue;
+
+    const svcMatch = /^ {2}([a-zA-Z0-9_.-]+)\s*:\s*$/.exec(line);
+    if (svcMatch) {
+      flushService();
+      currentService = svcMatch[1];
+      continue;
+    }
+
+    const cNameMatch = /^\s+container_name\s*:\s*['"]?([a-zA-Z0-9_.-]+)['"]?\s*$/.exec(
+      line
+    );
+    if (cNameMatch && currentService) {
+      currentContainer = cNameMatch[1];
+      continue;
+    }
+
+    const portItemMatch = /^\s*-\s*['"]?([^'"]+)['"]?\s*$/.exec(line);
+    if (!portItemMatch || !currentService) continue;
+    const spec = portItemMatch[1].trim().replace(/\/(tcp|udp)$/i, '');
+
+    const dynamicRight = /:\s*\$\{([A-Z0-9_]+)(?::-[^}]*)?\}\s*$/.exec(spec);
+    if (dynamicRight) {
+      dynamicInternalPortVars.add(dynamicRight[1]);
+      continue;
+    }
+
+    const varHostFixedInternal =
+      /(?:^|:)\$\{([A-Z0-9_]*PORT[A-Z0-9_]*)(?::-(\d+))?\}:(\d+)\s*$/.exec(spec);
+    if (varHostFixedInternal) {
+      const varName = varHostFixedInternal[1];
+      const defaultPort =
+        Number(varHostFixedInternal[2]) || Number(varHostFixedInternal[3]);
+      pendingFixedPorts.push({
+        varName,
+        defaultHostPort: defaultPort,
+        fixedInternalPort: varHostFixedInternal[3],
+      });
+      continue;
+    }
+
+    const literalFixedInternal = /(?:^|:)(\d+):(\d+)\s*$/.exec(spec);
+    if (literalFixedInternal) {
+      pendingFixedPorts.push({
+        fixedInternalPort: literalFixedInternal[2],
+      });
+    }
+  }
+  flushService();
+
+  return {
+    hasComposeContent: true,
+    externalPortVars,
+    fixedInternalPortsByContainer,
+    dynamicInternalPortVars,
+  };
+}
+
 export function syncDomainRoutePortsToProjectEnv(
   route: {
     domain?: string;
@@ -358,16 +498,31 @@ export function syncDomainRoutePortsToProjectEnv(
   if (!frontPort && !backPort && !cleanDomain) return {};
 
   let combinedText = '';
+  let composeOnlyText = '';
   for (const f of ['.env', '.env.example', 'docker-compose.yml', 'docker-compose.yaml']) {
     const p = path.join(projectDir, f);
     if (fs.existsSync(p)) {
       try {
-        combinedText += '\n' + fs.readFileSync(p, 'utf-8');
+        const fileText = fs.readFileSync(p, 'utf-8');
+        combinedText += '\n' + fileText;
+        if (f.startsWith('docker-compose.')) {
+          composeOnlyText += '\n' + fileText;
+        }
       } catch {
         // ignore
       }
     }
   }
+
+  const topology = extractComposePortTopology(composeOnlyText);
+  const extractHost = (target?: string): string =>
+    (target || '').replace(/:\d+\s*$/, '').trim();
+  const isFixedInternalContainer = (target?: string): boolean => {
+    const host = extractHost(target);
+    return Boolean(host && topology.fixedInternalPortsByContainer.has(host));
+  };
+  const canSyncDynamicVar = (varName: string): boolean =>
+    !topology.hasComposeContent || topology.dynamicInternalPortVars.has(varName);
 
   const msSummary =
     manageProjectMicroservicesUseCase.detectMicroservicesInDirectory(
@@ -377,32 +532,46 @@ export function syncDomainRoutePortsToProjectEnv(
   const envMap = readEnvMap(projectDir);
   const updates: Record<string, string> = {};
 
-  // En clústeres de microservicios NO sobrescribir PORT ni BACKEND_PORT con puertos de contenedores internos,
-  // para preservar intacta la comunicación interna entre microservicios y el Gateway/Core (ej. GATEWAY_URL=http://core:4000)
+  // En clústeres de microservicios o contenedores con puerto interno fijo (ej. ${WEB_PORT:-8094}:8000)
+  // NO sobrescribir PORT, BACKEND_PORT ni FRONTEND_PORT con el puerto interno del contenedor.
   if (!msSummary.isMicroservicesArchitecture) {
+    const frontIsFixed = isFixedInternalContainer(normalizedRoute.frontendTarget);
+    const backIsFixed = isFixedInternalContainer(normalizedRoute.backendTarget);
+
     if (frontPort && backPort) {
-      updates.FRONTEND_PORT = frontPort;
-      updates.BACKEND_PORT = backPort;
-      if (/^\s*PORT\s*=/m.test(combinedText)) {
+      if (!frontIsFixed && canSyncDynamicVar('FRONTEND_PORT')) {
+        updates.FRONTEND_PORT = frontPort;
+      }
+      if (!backIsFixed && canSyncDynamicVar('BACKEND_PORT')) {
+        updates.BACKEND_PORT = backPort;
+      }
+      if (!backIsFixed && /^\s*PORT\s*=/m.test(combinedText) && canSyncDynamicVar('PORT')) {
         updates.PORT = backPort;
       }
-    } else if (frontPort && !backPort) {
+    } else if (frontPort && !backPort && !frontIsFixed) {
       const isFrontendContainer = (route.frontendTarget || '')
         .toLowerCase()
         .includes('front');
       if (isFrontendContainer) {
-        updates.FRONTEND_PORT = frontPort;
+        if (canSyncDynamicVar('FRONTEND_PORT')) {
+          updates.FRONTEND_PORT = frontPort;
+        }
       } else {
-        if (/\bBACKEND_PORT\b/.test(combinedText)) {
+        if (/\bBACKEND_PORT\b/.test(combinedText) && canSyncDynamicVar('BACKEND_PORT')) {
           updates.BACKEND_PORT = frontPort;
         }
-        if (/\bPORT\b/.test(combinedText) || !updates.BACKEND_PORT) {
+        if (
+          (/\bPORT\b/.test(combinedText) || !updates.BACKEND_PORT) &&
+          canSyncDynamicVar('PORT')
+        ) {
           updates.PORT = frontPort;
         }
       }
-    } else if (backPort && !frontPort) {
-      updates.BACKEND_PORT = backPort;
-      if (/^\s*PORT\s*=/m.test(combinedText)) {
+    } else if (backPort && !frontPort && !backIsFixed) {
+      if (canSyncDynamicVar('BACKEND_PORT')) {
+        updates.BACKEND_PORT = backPort;
+      }
+      if (/^\s*PORT\s*=/m.test(combinedText) && canSyncDynamicVar('PORT')) {
         updates.PORT = backPort;
       }
     }
@@ -615,12 +784,16 @@ export async function autoAssignAndPersistProjectPorts(
     return candidate;
   };
 
+  const topology = extractComposePortTopology(composeContent);
+
   // Detectar variable de puerto externo de Base de Datos (ej. DB_EXTERNAL_PORT, FACTUPOS_DB_PORT, POSTGRES_PORT)
   const dbPortVarRegex =
     /\$\{([A-Z0-9_]*PORT[A-Z0-9_]*)(?::-(\d+))?\}:(?:3306|5432|\$\{[A-Z0-9_]+(?::-5432|:-3306)?\})/g;
+  const handledExternalVars = new Set<string>();
   let dbMatch: RegExpExecArray | null;
   while ((dbMatch = dbPortVarRegex.exec(composeContent)) !== null) {
     const varName = dbMatch[1];
+    handledExternalVars.add(varName);
     const defaultPort = Number(dbMatch[2]) || (varName.includes('POSTGRES') ? 5432 : 3307);
     const currentPort = Number(envMap[varName]) || defaultPort;
     const freeDbPort = pickFreePort(currentPort);
@@ -630,9 +803,29 @@ export async function autoAssignAndPersistProjectPorts(
     }
   }
 
-  // Verificar FRONTEND_PORT si existe en compose o .env
+  // Reasignar en el host cualquier variable externa con puerto interno fijo (ej. ${WEB_PORT:-8094}:8000) si colisiona
+  for (const extEntry of topology.externalPortVars) {
+    if (handledExternalVars.has(extEntry.varName)) continue;
+    handledExternalVars.add(extEntry.varName);
+    const currentHostPort =
+      Number(envMap[extEntry.varName]) || extEntry.defaultHostPort;
+    if (busyPorts.has(currentHostPort)) {
+      const freeHostPort = pickFreePort(currentHostPort);
+      if (String(freeHostPort) !== envMap[extEntry.varName]) {
+        updates[extEntry.varName] = String(freeHostPort);
+        envMap[extEntry.varName] = String(freeHostPort);
+      }
+    } else {
+      busyPorts.add(currentHostPort);
+    }
+  }
+
+  // Verificar FRONTEND_PORT si existe en compose (o en .env cuando no hay compose)
   const frontVarMatch = /\$\{FRONTEND_PORT(?::-(\d+))?\}/.exec(composeContent);
-  if (frontVarMatch || envMap.FRONTEND_PORT) {
+  if (
+    !handledExternalVars.has('FRONTEND_PORT') &&
+    (frontVarMatch || (!topology.hasComposeContent && envMap.FRONTEND_PORT))
+  ) {
     const defaultFront = Number(frontVarMatch?.[1]) || 5173;
     const currentFront = Number(envMap.FRONTEND_PORT) || defaultFront;
     const freeFront = busyPorts.has(currentFront)
@@ -644,9 +837,12 @@ export async function autoAssignAndPersistProjectPorts(
     }
   }
 
-  // Verificar BACKEND_PORT / PORT si existe en compose o .env
+  // Verificar BACKEND_PORT / PORT si existe en compose (o en .env cuando no hay compose)
   const backVarMatch = /\$\{BACKEND_PORT(?::-(\d+))?\}/.exec(composeContent);
-  if (backVarMatch || envMap.BACKEND_PORT) {
+  if (
+    !handledExternalVars.has('BACKEND_PORT') &&
+    (backVarMatch || (!topology.hasComposeContent && envMap.BACKEND_PORT))
+  ) {
     const defaultBack = Number(backVarMatch?.[1]) || 8000;
     const currentBack = Number(envMap.BACKEND_PORT) || defaultBack;
     const freeBack = pickFreePort(currentBack);
@@ -657,7 +853,10 @@ export async function autoAssignAndPersistProjectPorts(
   }
 
   const singlePortMatch = /\$\{PORT(?::-(\d+))?\}/.exec(composeContent);
-  if (singlePortMatch || envMap.PORT) {
+  if (
+    !handledExternalVars.has('PORT') &&
+    (singlePortMatch || (!topology.hasComposeContent && envMap.PORT))
+  ) {
     const defaultPort = Number(singlePortMatch?.[1]) || 3000;
     const currentPort =
       Number(updates.BACKEND_PORT || envMap.PORT) || defaultPort;
@@ -674,8 +873,9 @@ export async function autoAssignAndPersistProjectPorts(
     upsertEnvFileVariables(projectDir, updates);
   }
 
-  // 4. Si el puerto efectivo en .env cambió respecto a la ruta de Caddy (ej. BACKEND_PORT reasignado de 3000 a 3001 por colisión),
-  // sincronizar automáticamente la ruta en Dominios & SSL únicamente cuando el puerto interno del contenedor también usa dicha variable
+  // 4. Sincronizar la ruta en Dominios & SSL respetando siempre el puerto interno fijo del contenedor:
+  // solo actualizar el puerto de Caddy cuando el puerto interno en docker-compose.yml es dinámico (:${VAR}),
+  // y restaurar el puerto interno fijo si la ruta había quedado desincronizada.
   try {
     const msCheck =
       manageProjectMicroservicesUseCase.detectMicroservicesInDirectory(
@@ -689,13 +889,9 @@ export async function autoAssignAndPersistProjectPorts(
       );
       if (matchingRoute) {
         let routeChanged = false;
-        const hasFixedInternalPort = (varName: string): boolean => {
-          const fixedInternalRegex = new RegExp(
-            `\\$\\{${varName}(?::-[^}]*)?\\}:(\\d+)`,
-            'm'
-          );
-          return fixedInternalRegex.test(composeContent);
-        };
+        const usesDynamicInternalPort = (varName: string): boolean =>
+          !topology.hasComposeContent ||
+          topology.dynamicInternalPortVars.has(varName);
 
         const replaceTargetPort = (target: string, newPort?: string): string => {
           if (!target || !newPort) return target;
@@ -707,23 +903,30 @@ export async function autoAssignAndPersistProjectPorts(
           return updated;
         };
 
+        const resolveTargetWithFixedOrDynamic = (
+          target: string,
+          candidateVar: string
+        ): string => {
+          if (!target) return target;
+          const hostPart = target.replace(/:\d+\s*$/, '').trim();
+          const fixedList = topology.fixedInternalPortsByContainer.get(hostPart);
+          if (fixedList && fixedList.length === 1) {
+            return replaceTargetPort(target, fixedList[0]);
+          }
+          const desiredPort = envMap[candidateVar];
+          if (desiredPort && usesDynamicInternalPort(candidateVar)) {
+            return replaceTargetPort(target, desiredPort);
+          }
+          return target;
+        };
+
         let nextFront = matchingRoute.frontendTarget || '';
         let nextBack = matchingRoute.backendTarget || '';
 
         if (nextFront && nextBack) {
-          if (envMap.FRONTEND_PORT && !hasFixedInternalPort('FRONTEND_PORT')) {
-            nextFront = replaceTargetPort(nextFront, envMap.FRONTEND_PORT);
-          }
+          nextFront = resolveTargetWithFixedOrDynamic(nextFront, 'FRONTEND_PORT');
           const backVar = envMap.BACKEND_PORT ? 'BACKEND_PORT' : 'PORT';
-          if (
-            (envMap.BACKEND_PORT || envMap.PORT) &&
-            !hasFixedInternalPort(backVar)
-          ) {
-            nextBack = replaceTargetPort(
-              nextBack,
-              envMap.BACKEND_PORT || envMap.PORT
-            );
-          }
+          nextBack = resolveTargetWithFixedOrDynamic(nextBack, backVar);
         } else if (nextFront && !nextBack) {
           const isFront = nextFront.toLowerCase().includes('front');
           const chosenVar = isFront
@@ -733,10 +936,7 @@ export async function autoAssignAndPersistProjectPorts(
             : envMap.PORT
             ? 'PORT'
             : 'FRONTEND_PORT';
-          const desiredPort = envMap[chosenVar];
-          if (desiredPort && !hasFixedInternalPort(chosenVar)) {
-            nextFront = replaceTargetPort(nextFront, desiredPort);
-          }
+          nextFront = resolveTargetWithFixedOrDynamic(nextFront, chosenVar);
         }
 
         if (routeChanged) {
